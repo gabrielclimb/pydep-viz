@@ -20,9 +20,12 @@ Visualise a Python project's **dependency tree** and **package sizes** in a nice
 With [`uv`](https://docs.astral.sh/uv/) (recommended):
 
 ```bash
+git clone https://github.com/gabrielclimb/pydep-viz.git
 cd pydep-viz
 uv run pydepviz          # installs deps in an isolated env and launches
 ```
+
+Needs Python ≥ 3.11 (`uv` resolves this for you). The app opens at <http://127.0.0.1:8077>.
 
 Or with pip:
 
