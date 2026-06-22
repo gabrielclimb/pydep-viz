@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>pydep-viz — Python dependency visualiser</title>
+<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel2: #1c2330; --border: #2a3140;
+    --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --accent2: #3fb950;
+    --warn: #d29922; --danger: #f85149; --chip: #21262d;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    display: flex; flex-direction: column; height: 100vh; overflow: hidden;
+  }
+  header {
+    display: flex; align-items: center; gap: 14px; padding: 12px 18px;
+    background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap;
+  }
+  .brand { font-weight: 700; font-size: 16px; letter-spacing: .2px; white-space: nowrap; }
+  .brand span { color: var(--accent); }
+  select, input, button {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 11px; font-size: 13px; outline: none;
+  }
+  input { min-width: 280px; }
+  input:focus, select:focus { border-color: var(--accent); }
+  button {
+    cursor: pointer; background: var(--accent); color: #06121f; border: none; font-weight: 600;
+  }
+  button:hover { filter: brightness(1.08); }
+  button.ghost { background: var(--chip); color: var(--text); }
+  button.ghost.active { background: var(--accent); color: #06121f; }
+  .grow { flex: 1; }
+  .toggle { display: inline-flex; background: var(--chip); border-radius: 8px; padding: 3px; gap: 3px; }
+  .toggle button { background: transparent; color: var(--muted); padding: 6px 14px; border-radius: 6px; }
+  .toggle button.active { background: var(--accent); color: #06121f; }
+
+  .stats { display: flex; gap: 10px; align-items: center; }
+  .stat { background: var(--chip); border: 1px solid var(--border); border-radius: 8px; padding: 5px 12px; }
+  .stat b { font-size: 16px; }
+  .stat small { color: var(--muted); display: block; font-size: 10px; text-transform: uppercase; letter-spacing: .6px; }
+
+  main { flex: 1; position: relative; overflow: hidden; }
+  #viz { width: 100%; height: 100%; }
+  #viz svg { width: 100%; height: 100%; display: block; }
+
+  .hint {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    flex-direction: column; gap: 8px; color: var(--muted); text-align: center; padding: 24px;
+  }
+  .hint code { background: var(--chip); padding: 2px 7px; border-radius: 5px; color: var(--accent); }
+
+  /* tooltip */
+  #tip {
+    position: fixed; pointer-events: none; background: #000d; backdrop-filter: blur(4px);
+    border: 1px solid var(--border); border-radius: 8px; padding: 8px 11px; font-size: 12px;
+    opacity: 0; transition: opacity .08s; max-width: 280px; z-index: 50;
+  }
+  #tip b { color: var(--accent); }
+  #tip .v { color: var(--muted); }
+
+  /* detail side panel */
+  #detail {
+    position: absolute; top: 0; right: 0; width: 320px; height: 100%; background: var(--panel);
+    border-left: 1px solid var(--border); padding: 18px; overflow-y: auto;
+    transform: translateX(100%); transition: transform .2s; z-index: 20;
+  }
+  #detail.open { transform: translateX(0); }
+  #detail h2 { margin: 0 0 4px; font-size: 18px; word-break: break-all; }
+  #detail .ver { color: var(--muted); font-size: 12px; margin-bottom: 14px; }
+  #detail .big { font-size: 26px; font-weight: 700; color: var(--accent2); }
+  #detail h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); margin: 18px 0 6px; }
+  #detail ul { list-style: none; margin: 0; padding: 0; }
+  #detail li {
+    padding: 5px 8px; border-radius: 6px; cursor: pointer; display: flex; justify-content: space-between; gap: 8px;
+  }
+  #detail li:hover { background: var(--chip); }
+  #detail li .sz { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #detail .close { position: absolute; top: 12px; right: 14px; cursor: pointer; color: var(--muted); font-size: 20px; }
+  .missing-tag { color: var(--danger); font-size: 11px; }
+
+  #warnings {
+    position: absolute; left: 14px; bottom: 14px; max-width: 380px; z-index: 15;
+    background: #3a2d0bdd; border: 1px solid var(--warn); color: #f0d98a;
+    border-radius: 8px; padding: 8px 12px; font-size: 12px; display: none;
+  }
+  #spinner {
+    position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+    background: #0d1117cc; z-index: 30; font-size: 14px; color: var(--muted);
+  }
+  .ring { width: 22px; height: 22px; border: 3px solid var(--border); border-top-color: var(--accent);
+    border-radius: 50%; animation: spin .8s linear infinite; margin-right: 10px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .node-label { font-size: 10px; fill: var(--text); pointer-events: none; }
+
+  /* tree view */
+  #tree { width: 100%; height: 100%; overflow: auto; padding: 10px 14px 40px; }
+  .trow {
+    display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px;
+    cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums;
+  }
+  .trow:hover { background: var(--chip); }
+  .trow .exp { width: 14px; color: var(--muted); flex: none; text-align: center; user-select: none; }
+  .trow .exp.leaf { visibility: hidden; }
+  .trow .swatch { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+  .trow .nm { font-weight: 600; }
+  .trow .ver { color: var(--muted); font-size: 11px; }
+  .trow .seen { color: var(--muted); font-size: 11px; font-style: italic; }
+  .trow .bar { height: 7px; border-radius: 4px; background: var(--accent); flex: none; opacity: .85; }
+  .trow .track { flex: 1; height: 7px; background: var(--chip); border-radius: 4px; min-width: 60px; max-width: 240px; overflow: hidden; }
+  .trow .own { color: var(--text); width: 78px; text-align: right; flex: none; }
+  .trow .cum { color: var(--muted); width: 96px; text-align: right; flex: none; font-size: 12px; }
+  .tchildren.collapsed { display: none; }
+  .legend { position: absolute; right: 14px; bottom: 14px; color: var(--muted); font-size: 11px; z-index: 15;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">pydep<span>·</span>viz</div>
+  <select id="source">
+    <option value="installed">Current environment</option>
+    <option value="path">venv / site-packages path</option>
+    <option value="requirements">requirements.txt / pyproject.toml</option>
+  </select>
+  <input id="value" placeholder="leave blank for current env" />
+  <button id="analyze">Analyze</button>
+  <div class="toggle" id="viewToggle">
+    <button data-view="treemap" class="active">Treemap</button>
+    <button data-view="tree">Tree</button>
+    <button data-view="graph">Graph</button>
+  </div>
+  <input id="search" class="grow" placeholder="🔍 filter packages…" style="min-width:140px" />
+  <div class="stats">
+    <div class="stat"><small>Total</small><b id="statTotal">—</b></div>
+    <div class="stat"><small>Packages</small><b id="statCount">—</b></div>
+  </div>
+</header>
+
+<main>
+  <div id="viz"></div>
+  <div id="tree" style="display:none"></div>
+  <div class="hint" id="hint">
+    <div style="font-size:34px">📦</div>
+    <div>Pick a source and hit <b>Analyze</b>.</div>
+    <div style="font-size:12px">Current env &amp; venv paths give real on-disk sizes.<br/>
+    For a deps file, pass a local path or URL — e.g. <code>./pyproject.toml</code> or an <code>https://…/requirements.txt</code>.</div>
+  </div>
+  <div id="spinner"><span class="ring"></span><span id="spinnerMsg">Analyzing…</span></div>
+  <div id="warnings"></div>
+  <div id="detail">
+    <span class="close" id="detailClose">×</span>
+    <h2 id="dName"></h2>
+    <div class="ver" id="dVer"></div>
+    <div class="big" id="dSize"></div>
+    <div id="dDepsWrap"><h3>Depends on (<span id="dDepCount">0</span>)</h3><ul id="dDeps"></ul></div>
+    <div id="dByWrap"><h3>Required by (<span id="dByCount">0</span>)</h3><ul id="dBy"></ul></div>
+  </div>
+</main>
+
+<div id="tip"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const viz = $("viz");
+let DATA = null, VIEW = "treemap", BYNAME = {}, REQBY = {};
+
+function fmtBytes(n) {
+  if (!n) return "0 B";
+  const u = ["B","KB","MB","GB","TB"]; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i === 0 ? n : n.toFixed(n < 10 ? 2 : 1)) + " " + u[i];
+}
+const color = d3.scaleSequential(d3.interpolateTurbo).domain([0, 1]);
+function colorFor(d, max) { return color(0.12 + 0.78 * Math.sqrt((d.size || 0) / (max || 1))); }
+
+async function analyze() {
+  const source = $("source").value;
+  const value = $("value").value.trim();
+  $("hint").style.display = "none";
+  $("spinner").style.display = "flex";
+  $("spinnerMsg").textContent = source === "requirements"
+    ? "Resolving from PyPI… (first run can take a moment)" : "Scanning environment…";
+  closeDetail();
+  try {
+    const r = await fetch(`/api/analyze?source=${source}&value=${encodeURIComponent(value)}`);
+    const body = await r.json();
+    if (!r.ok) throw new Error(body.detail || "request failed");
+    DATA = body;
+    BYNAME = {}; REQBY = {};
+    DATA.nodes.forEach(n => { BYNAME[n.id] = n; REQBY[n.id] = []; });
+    DATA.edges.forEach(e => { (REQBY[e.target] = REQBY[e.target] || []).push(e.source); });
+    $("statTotal").textContent = fmtBytes(DATA.total_size);
+    $("statCount").textContent = DATA.package_count;
+    renderWarnings(DATA.warnings);
+    render();
+  } catch (err) {
+    viz.innerHTML = "";
+    $("hint").style.display = "flex";
+    $("hint").innerHTML = `<div style="font-size:30px">⚠️</div><div style="color:var(--danger)">${err.message}</div>`;
+  } finally {
+    $("spinner").style.display = "none";
+  }
+}
+
+function renderWarnings(ws) {
+  const el = $("warnings");
+  if (!ws || !ws.length) { el.style.display = "none"; return; }
+  el.style.display = "block";
+  el.innerHTML = `<b>${ws.length} warning${ws.length>1?"s":""}:</b><br/>` +
+    ws.slice(0, 6).map(w => "• " + w).join("<br/>") + (ws.length > 6 ? `<br/>…and ${ws.length-6} more` : "");
+}
+
+function render() {
+  if (!DATA) return;
+  viz.innerHTML = "";
+  const tree = $("tree");
+  tree.innerHTML = "";
+  const isTree = VIEW === "tree";
+  viz.style.display = isTree ? "none" : "block";
+  tree.style.display = isTree ? "block" : "none";
+  if (VIEW === "treemap") renderTreemap();
+  else if (VIEW === "tree") renderTree();
+  else renderGraph();
+  applySearch();
+}
+
+// Build a nested hierarchy from the dependency DAG, rooted at the top-level
+// packages (DATA.roots). Cross-branch sharing is allowed; repeats on the same
+// path become non-expandable "seen" leaves so cycles terminate.
+function buildHierarchy() {
+  const subtreeCache = {};
+  function subtreeSize(id, seen) {
+    const n = BYNAME[id]; if (!n) return 0;
+    let total = n.size || 0;
+    for (const dep of n.depends_on || []) {
+      if (!BYNAME[dep] || seen.has(dep)) continue;
+      seen.add(dep);
+      total += subtreeSize(dep, seen);
+    }
+    return total;
+  }
+  function node(id, ancestors) {
+    const n = BYNAME[id];
+    const seenOnPath = ancestors.has(id);
+    const h = {
+      id, name: n.name, version: n.version, ownSize: n.size,
+      missing: n.missing, seen: seenOnPath, children: [],
+    };
+    h.subtreeSize = subtreeCache[id] ?? (subtreeCache[id] = subtreeSize(id, new Set([id])));
+    if (!seenOnPath) {
+      const next = new Set(ancestors); next.add(id);
+      const deps = (n.depends_on || []).filter(d => BYNAME[d])
+        .map(d => BYNAME[d]).sort((a, b) => b.size - a.size);
+      h.children = deps.map(d => node(d.id, next));
+    }
+    return h;
+  }
+  const roots = (DATA.roots && DATA.roots.length ? DATA.roots
+    : DATA.nodes.filter(n => n.is_root).map(n => n.id))
+    .filter(id => BYNAME[id])
+    .sort((a, b) => BYNAME[b].size - BYNAME[a].size);
+  return { id: "__root__", name: DATA.source, children: roots.map(id => node(id, new Set())) };
+}
+
+// ---------------- Treemap (flat — one cell per package, sized by bytes) ----------------
+// Structure/nesting lives in the Tree view; the treemap stays clean for size-spotting.
+function renderTreemap() {
+  const w = viz.clientWidth, h = viz.clientHeight;
+  const max = d3.max(DATA.nodes, d => d.size) || 1;
+  const root = d3.hierarchy({ children: DATA.nodes })
+    .sum(d => d.size || 0)
+    .sort((a, b) => b.value - a.value);
+  d3.treemap().size([w, h]).paddingInner(2).round(true)(root);
+
+  const svg = d3.select(viz).append("svg").attr("viewBox", `0 0 ${w} ${h}`);
+  const cell = svg.selectAll("g").data(root.leaves()).join("g")
+    .attr("transform", d => `translate(${d.x0},${d.y0})`)
+    .style("cursor", "pointer")
+    .on("mousemove", (e, d) => showTip(e, d.data))
+    .on("mouseleave", hideTip)
+    .on("click", (e, d) => openDetail(d.data.id));
+
+  cell.append("rect")
+    .attr("width", d => Math.max(0, d.x1 - d.x0))
+    .attr("height", d => Math.max(0, d.y1 - d.y0))
+    .attr("rx", 3)
+    .attr("fill", d => d.data.missing ? "#5a1d1d" : colorFor(d.data, max))
+    .attr("stroke", "#0d1117").attr("stroke-width", 1)
+    .attr("data-id", d => d.data.id);
+
+  cell.append("clipPath").attr("id", d => "c_" + d.data.id).append("rect")
+    .attr("width", d => Math.max(0, d.x1 - d.x0)).attr("height", d => Math.max(0, d.y1 - d.y0));
+  cell.filter(d => (d.x1 - d.x0) > 46 && (d.y1 - d.y0) > 20).append("text")
+    .attr("clip-path", d => `url(#c_${d.data.id})`)
+    .attr("x", 5).attr("y", 14).attr("class", "node-label")
+    .style("fill", "#0a0a0a").style("font-weight", 600)
+    .text(d => d.data.name);
+  cell.filter(d => (d.x1 - d.x0) > 46 && (d.y1 - d.y0) > 34).append("text")
+    .attr("clip-path", d => `url(#c_${d.data.id})`)
+    .attr("x", 5).attr("y", 28).attr("class", "node-label")
+    .style("fill", "#0a0a0aaa").style("font-size", "9px")
+    .text(d => fmtBytes(d.data.size));
+}
+
+// ---------------- Tree (indented, collapsible) ----------------
+function renderTree() {
+  const host = $("tree");
+  const data = buildHierarchy();
+  const max = d3.max(DATA.nodes, d => d.size) || 1;
+  const barMax = 220;
+
+  function rowEl(node, depth) {
+    const wrap = document.createElement("div");
+    const row = document.createElement("div");
+    row.className = "trow";
+    row.dataset.id = node.id;
+    row.style.paddingLeft = (depth * 18 + 4) + "px";
+    const hasKids = node.children && node.children.length;
+
+    const exp = document.createElement("span");
+    exp.className = "exp" + (hasKids ? "" : " leaf");
+    exp.textContent = hasKids ? (depth === 0 ? "▾" : "▸") : "•";
+
+    const sw = document.createElement("span");
+    sw.className = "swatch";
+    sw.style.background = node.missing ? "#f85149" : colorFor({ size: node.ownSize }, max);
+
+    const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = node.name;
+    const ver = document.createElement("span"); ver.className = "ver";
+    ver.textContent = node.version ? "v" + node.version : "";
+    const track = document.createElement("span"); track.className = "track";
+    const bar = document.createElement("span"); bar.className = "bar";
+    bar.style.width = Math.max(2, Math.round((node.ownSize / max) * barMax)) + "px";
+    bar.style.display = "block";
+    track.appendChild(bar);
+    const own = document.createElement("span"); own.className = "own"; own.textContent = fmtBytes(node.ownSize);
+    const cum = document.createElement("span"); cum.className = "cum";
+    cum.textContent = hasKids ? "Σ " + fmtBytes(node.subtreeSize) : "";
+
+    row.append(exp, sw, nm, ver);
+    if (node.seen) {
+      const s = document.createElement("span"); s.className = "seen"; s.textContent = "↻ seen above";
+      row.append(s);
+    }
+    row.append(track, own, cum);
+    wrap.appendChild(row);
+
+    let kidsBox = null;
+    if (hasKids) {
+      kidsBox = document.createElement("div");
+      kidsBox.className = "tchildren" + (depth >= 1 ? " collapsed" : "");
+      node.children.forEach(c => kidsBox.appendChild(rowEl(c, depth + 1)));
+      wrap.appendChild(kidsBox);
+      if (depth >= 1) exp.textContent = "▸"; else exp.textContent = "▾";
+    }
+
+    row.addEventListener("click", (e) => {
+      if (hasKids) {
+        const collapsed = kidsBox.classList.toggle("collapsed");
+        exp.textContent = collapsed ? "▸" : "▾";
+      }
+      openDetail(node.id);
+    });
+    return wrap;
+  }
+
+  data.children.forEach(c => host.appendChild(rowEl(c, 0)));
+  if (!data.children.length) host.innerHTML = `<div class="hint" style="position:static">No top-level packages found.</div>`;
+}
+
+// ---------------- Force graph ----------------
+function renderGraph() {
+  const w = viz.clientWidth, h = viz.clientHeight;
+  const max = d3.max(DATA.nodes, d => d.size) || 1;
+  const rScale = d3.scaleSqrt().domain([0, max]).range([3, 34]);
+  const nodes = DATA.nodes.map(n => ({ ...n }));
+  const links = DATA.edges.map(e => ({ ...e }));
+
+  const svg = d3.select(viz).append("svg").attr("viewBox", `0 0 ${w} ${h}`);
+  const g = svg.append("g");
+  svg.call(d3.zoom().scaleExtent([0.1, 6]).on("zoom", e => g.attr("transform", e.transform)));
+
+  const link = g.append("g").attr("stroke", "#30363d").attr("stroke-opacity", 0.6)
+    .selectAll("line").data(links).join("line").attr("stroke-width", 1);
+
+  const node = g.append("g").selectAll("g").data(nodes).join("g")
+    .style("cursor", "pointer").attr("class", "gnode")
+    .on("mousemove", (e, d) => showTip(e, d))
+    .on("mouseleave", hideTip)
+    .on("click", (e, d) => openDetail(d.id))
+    .call(d3.drag()
+      .on("start", (e, d) => { if (!e.active) sim.alphaTarget(0.3).restart(); d.fx = d.x; d.fy = d.y; })
+      .on("drag", (e, d) => { d.fx = e.x; d.fy = e.y; })
+      .on("end", (e, d) => { if (!e.active) sim.alphaTarget(0); d.fx = null; d.fy = null; }));
+
+  node.append("circle")
+    .attr("r", d => rScale(d.size))
+    .attr("fill", d => d.missing ? "#5a1d1d" : colorFor(d, max))
+    .attr("stroke", d => d.is_root ? "#fff" : "#0d1117")
+    .attr("stroke-width", d => d.is_root ? 2 : 1)
+    .attr("data-id", d => d.id);
+  node.filter(d => rScale(d.size) > 9).append("text")
+    .attr("class", "node-label").attr("text-anchor", "middle").attr("dy", "0.32em")
+    .text(d => d.name.length > 14 ? d.name.slice(0, 13) + "…" : d.name);
+
+  const sim = d3.forceSimulation(nodes)
+    .force("link", d3.forceLink(links).id(d => d.id).distance(38).strength(0.4))
+    .force("charge", d3.forceManyBody().strength(-160))
+    .force("center", d3.forceCenter(w / 2, h / 2))
+    .force("collide", d3.forceCollide().radius(d => rScale(d.size) + 3))
+    .on("tick", () => {
+      link.attr("x1", d => d.source.x).attr("y1", d => d.source.y)
+          .attr("x2", d => d.target.x).attr("y2", d => d.target.y);
+      node.attr("transform", d => `translate(${d.x},${d.y})`);
+    });
+}
+
+// ---------------- tooltip / detail / search ----------------
+const tip = $("tip");
+function showTip(e, d) {
+  tip.style.opacity = 1;
+  tip.style.left = Math.min(e.clientX + 14, window.innerWidth - 290) + "px";
+  tip.style.top = (e.clientY + 14) + "px";
+  const pct = DATA.total_size ? ((d.size / DATA.total_size) * 100).toFixed(1) : 0;
+  tip.innerHTML = `<b>${d.name}</b> <span class="v">${d.version || ""}</span><br/>` +
+    `${fmtBytes(d.size)} <span class="v">· ${pct}% of total</span><br/>` +
+    `<span class="v">${(d.depends_on||[]).length} deps · ${(REQBY[d.id]||[]).length} dependents</span>` +
+    (d.missing ? `<br/><span class="missing-tag">⚠ unresolved on PyPI</span>` : "");
+}
+function hideTip() { tip.style.opacity = 0; }
+
+function openDetail(id) {
+  const n = BYNAME[id]; if (!n) return;
+  $("detail").classList.add("open");
+  $("dName").textContent = n.name;
+  $("dVer").textContent = (n.version ? "v" + n.version : "") + (n.missing ? "  ⚠ unresolved" : "") + (n.is_root ? "  · top-level" : "");
+  $("dSize").textContent = fmtBytes(n.size);
+  const deps = (n.depends_on || []).filter(d => BYNAME[d]).map(d => BYNAME[d]).sort((a,b) => b.size - a.size);
+  const by = (REQBY[id] || []).map(d => BYNAME[d]).filter(Boolean).sort((a,b) => b.size - a.size);
+  $("dDepCount").textContent = deps.length;
+  $("dByCount").textContent = by.length;
+  const li = (m) => `<li data-id="${m.id}"><span>${m.name}</span><span class="sz">${fmtBytes(m.size)}</span></li>`;
+  $("dDeps").innerHTML = deps.map(li).join("") || `<li class="v" style="color:var(--muted)">none</li>`;
+  $("dBy").innerHTML = by.map(li).join("") || `<li class="v" style="color:var(--muted)">none (top-level)</li>`;
+  document.querySelectorAll("#dDeps li, #dBy li").forEach(el => {
+    if (el.dataset.id) el.onclick = () => openDetail(el.dataset.id);
+  });
+}
+function closeDetail() { $("detail").classList.remove("open"); }
+
+function applySearch() {
+  const q = $("search").value.trim().toLowerCase();
+  document.querySelectorAll("[data-id]").forEach((el) => {
+    const id = el.getAttribute("data-id");
+    const n = BYNAME[id];
+    const match = !q || (n && n.name.toLowerCase().includes(q));
+    // tree rows dim individually; svg cells dim via their parent <g>
+    const target = el.classList.contains("trow") ? el : el.parentNode;
+    target.style.opacity = match ? 1 : 0.12;
+  });
+}
+
+// ---------------- wiring ----------------
+$("analyze").onclick = analyze;
+$("value").addEventListener("keydown", e => { if (e.key === "Enter") analyze(); });
+$("search").addEventListener("input", applySearch);
+$("detailClose").onclick = closeDetail;
+$("source").addEventListener("change", () => {
+  const s = $("source").value;
+  $("value").placeholder = s === "installed" ? "leave blank for current env"
+    : s === "path" ? "/path/to/venv  or  …/site-packages"
+    : "./pyproject.toml , ./requirements.txt , or an https URL";
+  $("value").value = "";
+});
+$("viewToggle").querySelectorAll("button").forEach(b => {
+  b.onclick = () => {
+    $("viewToggle").querySelectorAll("button").forEach(x => x.classList.remove("active"));
+    b.classList.add("active"); VIEW = b.dataset.view; render();
+  };
+});
+window.addEventListener("resize", () => { if (DATA) render(); });
+</script>
+</body>
+</html>
